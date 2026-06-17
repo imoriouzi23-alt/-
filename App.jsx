@@ -192,6 +192,20 @@ function Recorder({ onSave }) {
   const audioCtxRef = useRef(null);
   const analyserRef = useRef(null);
   const rafRef = useRef(null);
+  const wakeLockRef = useRef(null);
+
+  // 録音中は画面を消えなくする（iOSの自動ロック防止）
+  const requestWakeLock = async () => {
+    try {
+      if ("wakeLock" in navigator) {
+        wakeLockRef.current = await navigator.wakeLock.request("screen");
+      }
+    } catch {/* 非対応・失敗時は黙って続行 */}
+  };
+  const releaseWakeLock = async () => {
+    try { await wakeLockRef.current?.release(); } catch {}
+    wakeLockRef.current = null;
+  };
 
   const now = () => baseRef.current + (Date.now() - startRef.current) / 1000;
 
@@ -239,6 +253,7 @@ function Recorder({ onSave }) {
       setElapsed(0);
       setMarkers([]);
       setState("recording");
+      requestWakeLock();
       tickRef.current = setInterval(() => setElapsed(now()), 200);
       rafRef.current = requestAnimationFrame(loopMeter);
     } catch (e) {
@@ -284,6 +299,7 @@ function Recorder({ onSave }) {
     const url = URL.createObjectURL(blob);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     audioCtxRef.current?.close();
+    releaseWakeLock();
 
     onSave({
       id: crypto.randomUUID(),
@@ -312,7 +328,19 @@ function Recorder({ onSave }) {
     clearInterval(tickRef.current);
     cancelAnimationFrame(rafRef.current);
     streamRef.current?.getTracks().forEach((t) => t.stop());
+    releaseWakeLock();
   }, []);
+
+  // 画面が一度オフ→オンに戻るとWake Lockは外れるので、録音中なら取り直す
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === "visible" && state === "recording") {
+        requestWakeLock();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [state]);
 
   const live = state !== "idle";
 
@@ -326,6 +354,11 @@ function Recorder({ onSave }) {
       <p className="text-xs text-slate-500 h-4">
         {state === "recording" ? "録音中" : state === "paused" ? "一時停止中" : "待機中"}
       </p>
+      {live && (
+        <p className="text-[11px] text-slate-600 mt-1 text-center px-4">
+          画面はつけたまま録音できる。手動ロック・他アプリ切替では止まる。
+        </p>
+      )}
 
       {/* level meter */}
       <div className="flex items-end justify-center gap-[3px] h-14 my-6 w-full">
